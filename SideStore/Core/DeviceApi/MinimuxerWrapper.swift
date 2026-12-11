@@ -373,8 +373,136 @@ private func waitForMinimuxerReady(timeout: TimeInterval = 10) async -> Bool {
     return false
 }
 
+// MARK: - stale profile pruning
+
+// Every refresh mints a new profile (new UUID) per app, and misagent keeps the old copies until they
+// expire. AltServer removes older copies of the profiles it is about to install, and maps misagent status
+// -402620383 to "maximum free app limit reached", which is what a pile-up of free profiles runs into.
+// Our idevice client hides that status behind "install Status is not an unsigned integer", so we prune
+// the same way instead of waiting for the device to reject the install.
+// Needs proper testing across iOS versions.
+
+/// Reads every profile installed on the device. Returns nil when misagent could not be read, so callers
+/// can tell "nothing installed" apart from "unknown".
+private func fetchInstalledProvisioningProfiles() async -> [ProvisioningProfile]? {
+    let scanDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("profile-scan-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: scanDir) }
+    do {
+        let dumpDir = try await dumpProfiles(scanDir.path, mode: .raw)
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: dumpDir),
+            includingPropertiesForKeys: nil
+        )) ?? []
+        return files
+            .filter { $0.pathExtension == "mobileprovision" }
+            .compactMap { url in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return try? ProvisioningProfile(data: data)
+            }
+    } catch {
+        debugLog("[SideStore] could not list installed profiles, skipping profile pruning: \(error)")
+        return nil
+    }
+}
+
+private func profileKey(_ profile: ProvisioningProfile) -> String {
+    "\(profile.teamIdentifier)|\(profile.bundleIdentifier)"
+}
+
+/// Removes the given profiles by UUID. Failures are logged and skipped: pruning is best effort and must
+/// never be the reason a refresh fails.
+private func removeProfiles(_ profiles: [ProvisioningProfile], reason: String) async {
+    for profile in profiles {
+        // AltServer removes by lowercased UUID.
+        let uuid = profile.uuid.uuidString.lowercased()
+        do {
+            try await removeProvisioningProfile(uuid)
+            debugLog("[SideStore] removed \(reason) profile \(uuid) (\(profile.bundleIdentifier), expires \(profile.expirationDate))")
+        } catch {
+            debugLog("[SideStore] could not remove \(reason) profile \(uuid): \(error)")
+        }
+    }
+}
+
+/// Installed profiles that are older copies of the ones we are about to install: same team and bundle ID,
+/// different UUID.
+private func supersededProfiles(
+    in installed: [ProvisioningProfile],
+    by newProfiles: [ProvisioningProfile]
+) -> [ProvisioningProfile] {
+    let newUUIDs = Set(newProfiles.map(\.uuid))
+    let newKeys = Set(newProfiles.map(profileKey))
+    return installed.filter { !newUUIDs.contains($0.uuid) && newKeys.contains(profileKey($0)) }
+}
+
+/// Installs one app's profiles (main app + extensions) and keeps misagent from filling up:
+/// expired free profiles go first (they are dead weight), then the profiles are installed, and only once
+/// every install went through are the older copies of the same apps removed. Removing the old copies
+/// after the install means a failed refresh never leaves the app without its still-valid profile.
+func installProvisioningProfiles(batch profileDatas: [Data]) async throws {
+    let newProfiles = profileDatas.compactMap { try? ProvisioningProfile(data: $0) }
+    let installed = await fetchInstalledProvisioningProfiles()
+
+    if let installed {
+        let now = Date()
+        let newUUIDs = Set(newProfiles.map(\.uuid))
+        let expired = installed.filter {
+            $0.isFreeProvisioningProfile && $0.expirationDate < now && !newUUIDs.contains($0.uuid)
+        }
+        if !expired.isEmpty {
+            debugLog("[SideStore] \(installed.count) profile(s) on device, removing \(expired.count) expired free profile(s) before installing")
+            await removeProfiles(expired, reason: "expired")
+        }
+    }
+
+    for profileData in profileDatas {
+        try await installProvisioningProfiles(profileData)
+    }
+
+    if let installed {
+        let now = Date()
+        // Expired ones were already handled above.
+        let superseded = supersededProfiles(in: installed, by: newProfiles).filter { $0.expirationDate >= now }
+        if !superseded.isEmpty {
+            await removeProfiles(superseded, reason: "superseded")
+        }
+    }
+}
+
+/// Recovery step for a rejected install: old copies of this same app are what most likely pushed misagent
+/// over its limit, so drop them (plus any expired free profile) and retry.
+/// This does remove the app's previous, possibly still valid profile before the new one is in. The install
+/// is already failing at this point, and without a retry the refresh fails anyway.
+private func retryInstallAfterPruningStaleProfiles(_ profileData: Data) async -> Bool {
+    guard let profile = try? ProvisioningProfile(data: profileData),
+          let installed = await fetchInstalledProvisioningProfiles()
+    else { return false }
+
+    let now = Date()
+    var stale = supersededProfiles(in: installed, by: [profile])
+    stale += installed.filter {
+        $0.isFreeProvisioningProfile && $0.expirationDate < now && $0.uuid != profile.uuid
+            && !stale.contains($0)
+    }
+    debugLog("[SideStore] misagent recovery: \(installed.count) profile(s) on device, \(stale.count) stale")
+    guard !stale.isEmpty else { return false }
+
+    await removeProfiles(stale, reason: "stale")
+    do {
+        try await minimuxer.core.installProvisioningProfile(profile: profileData)
+        debugLog("[SideStore] install succeeded after pruning stale profiles")
+        return true
+    } catch {
+        debugLog("[SideStore] install still rejected after pruning stale profiles: \(error)")
+        return false
+    }
+}
+
 private func recoverFromRejectedProfileInstall(_ profileData: Data, originalError: Error) async throws {
     await logRejectedProfileDiagnostics(profileData)
+
+    if await retryInstallAfterPruningStaleProfiles(profileData) { return }
 
     if await retryInstallAfterRemovingProfile(profileData) { return }
 
