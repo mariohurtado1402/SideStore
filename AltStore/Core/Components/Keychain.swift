@@ -159,10 +159,13 @@ public class Keychain
         debugLog("[Keychain] Cleared Apple ID credentials & tokens (email, password, adsid, xcodeToken).")
 
         if !keepAnisetteData {
+            // adi.pb is provisioned for this identifier. Keeping the identifier would provision
+            // the same device again, so clear both.
             self.adiPb = nil
-            debugLog("[Keychain] Cleared Anisette ADI data (adiPb).")
+            self.identifier = nil
+            debugLog("[Keychain] Cleared Anisette identity (adiPb, identifier).")
         } else {
-            debugLog("[Keychain] Preserved Anisette ADI data (adiPb).")
+            debugLog("[Keychain] Preserved Anisette identity (adiPb, identifier).")
         }
         
         debugLog("[Keychain] Cleared sign-in info from Keychain.")

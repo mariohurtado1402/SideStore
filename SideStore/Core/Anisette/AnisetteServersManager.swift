@@ -385,17 +385,36 @@ public actor AnisetteServersManager {
 
     // MARK: - Server Client Info
 
-    public func clientInfo(for server: URL) async -> AnisetteServerClientInfo? {
+    /// The identity the server provisions as, or nil if the server does not publish one.
+    /// Throws when the server could not be asked and no earlier answer is stored: signing in with the
+    /// generic identity would be rejected by Apple, so callers should move on to the next server.
+    public func clientInfo(for server: URL) async throws -> AnisetteServerClientInfo? {
         if let cached = clientInfoCache[server.absoluteString] {
             return cached
         }
 
         var request = URLRequest(url: server.appendingPathComponent("v3").appendingPathComponent("client_info"))
-        request.timeoutInterval = 10
+        // Some of the official servers take 8 seconds or more to answer.
+        request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
-        guard let result = try? await URLSession.shared.data(for: request),
-              let httpResponse = result.1 as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode),
+        let result: (Data, URLResponse)
+        do {
+            result = try await URLSession.shared.data(for: request)
+            if let status = (result.1 as? HTTPURLResponse)?.statusCode, status >= 500 {
+                throw URLError(.badServerResponse)
+            }
+        } catch {
+            guard let stored = UserDefaults.standard.anisetteServerClientInfo[server.absoluteString],
+                  let clientInfo = stored["client_info"], let userAgent = stored["user_agent"] else {
+                debugLog("[AnisetteServersManager] Could not read client info from '\(server.absoluteString)': \(error.localizedDescription)")
+                throw error
+            }
+            debugLog("[AnisetteServersManager] '\(server.absoluteString)' did not answer, using its last known client info: \(clientInfo)")
+            return AnisetteServerClientInfo(clientInfo: clientInfo, userAgent: userAgent)
+        }
+
+        guard let httpResponse = result.1 as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode),
               let json = try? JSONSerialization.jsonObject(with: result.0) as? [String: Any],
               let clientInfo = json["client_info"] as? String, !clientInfo.isEmpty,
               let userAgent = json["user_agent"] as? String, !userAgent.isEmpty else {
@@ -405,6 +424,7 @@ public actor AnisetteServersManager {
 
         let info = AnisetteServerClientInfo(clientInfo: clientInfo, userAgent: userAgent)
         clientInfoCache[server.absoluteString] = info
+        UserDefaults.standard.anisetteServerClientInfo[server.absoluteString] = ["client_info": clientInfo, "user_agent": userAgent]
         debugLog("[AnisetteServersManager] Using client info from '\(server.absoluteString)': \(clientInfo)")
         return info
     }

@@ -361,6 +361,11 @@ public extension UserDefaults
         get { self.string(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
+    /// Last client info reported by each anisette server: [server URL: ["client_info": ..., "user_agent": ...]]
+    var anisetteServerClientInfo: [String: [String: String]] {
+        get { self.dictionary(forKey: #function) as? [String: [String: String]] ?? [:] }
+        set { self.set(newValue, forKey: #function) }
+    }
     @objc var didMigrateToMacAnisetteServer: Bool {
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }

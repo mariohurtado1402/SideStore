@@ -2,7 +2,7 @@ name: Fork SideStore Release
 
 on:
   push:
-    branches: [fix/anisette-server-client-info]
+    branches: [fix/anisette-server-client-info, fix/anisette-identity-retry]
   workflow_dispatch:
 
 concurrency:

@@ -69,7 +69,7 @@ enum AnisetteProvider {
         // Apple validates that X-Mme-Client-Info matches the device the server provisions as,
         // so the server-reported identity takes precedence over the local defaults/overrides.
         var headers = await AnisetteConfigManager.shared.makeRequestHeaders()
-        if let serverInfo = await AnisetteServersManager.shared.clientInfo(for: server) {
+        if let serverInfo = try await AnisetteServersManager.shared.clientInfo(for: server) {
             headers.clientInfo = serverInfo.clientInfo
             headers.userAgent = serverInfo.userAgent
         }
