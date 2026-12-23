@@ -104,6 +104,47 @@ final class PairingFileManager: NSObject {
         return persistedActiveProtocol
     }
 
+    nonisolated func migratePairingFilesIfNeeded() {
+        let fileManager = FileManager.default
+        let lockdownURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.lockdownPairingFileName)
+        let remoteURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.remotePairingFileName)
+
+        let legacyURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.legacyPairingFileName)
+        guard fileManager.fileExists(atPath: legacyURL.path),
+              let content = try? String(contentsOf: legacyURL), !content.isEmpty else 
+        { 
+            return 
+        }
+
+        let remoteRP = try? PairingFileManager.shared.parse(content: content, preferred: .rppairing)
+        let lockdown = try? PairingFileManager.shared.parse(content: content, preferred: .lockdown)
+        if let remoteRP {
+            let remoteContent = remoteRP.rawContent
+            try? remoteContent.write(to: remoteURL, atomically: true, encoding: .utf8)
+            debugLog("[PairingFileManager] Migrated remote pairing file to '\(remoteURL.path)'.")
+        }
+        if let lockdown {
+            let lockdownContent = lockdown.rawContent
+            try? lockdownContent.write(to: lockdownURL, atomically: true, encoding: .utf8)
+            debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
+        }
+        
+        
+        if #available(iOS 17.4, *), remoteRP != nil {
+            Self.shared.persistedActiveProtocol = .rppairing
+        } else if lockdown != nil {
+            Self.shared.persistedActiveProtocol = .lockdown
+        } else {
+            debugLog("[PairingFileManager] The pairing file is either invalid or corrupted.")
+            return
+        }
+        
+        try? fileManager.removeItem(at: legacyURL)
+        debugLog("[PairingFileManager] Removed legacy pairing file '\(legacyURL.path)'.")
+        
+        UserDefaults.standard.isPairingReset = false
+    }
+    
     @discardableResult
     nonisolated func parse(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
         try PairingFileParser.parse(content: content, preferred: preferred)
@@ -148,22 +189,21 @@ final class PairingFileManager: NSObject {
     /// which never go through the in-app import that clears the reset flag and records the protocol.
     @discardableResult
     nonisolated func adoptExternallyPlacedPairingFiles() -> Bool {
+        // A freshly placed legacy file wins over what is already stored.
+        migratePairingFilesIfNeeded()
+
         if fetchPairingFile() != nil {
             return false
         }
 
-        let fm = FileManager.default
-        let legacyURL = fm.documentsDirectory.appendingPathComponent(AppConstants.Pairing.legacyPairingFileName)
-        if fm.fileExists(atPath: legacyURL.path),
-           let content = try? String(contentsOf: legacyURL), !content.isEmpty {
-            for mode in [PairingProtocol.rppairing, .lockdown] where !hasPairingFile(for: mode) {
-                if let parsed = try? parse(content: content, preferred: mode), parsed.mode == mode {
-                    try? content.write(to: pairingFileURL(for: mode), atomically: true, encoding: .utf8)
-                }
-            }
+        // Same preference as the legacy migration: Remote Pairing needs iOS 17.4.
+        let fallbacks: [PairingProtocol]
+        if #available(iOS 17.4, *) {
+            fallbacks = [.rppairing, .lockdown]
+        } else {
+            fallbacks = [.lockdown, .rppairing]
         }
-
-        let candidates = [preferredProtocol, persistedActiveProtocol, .rppairing, .lockdown].compactMap { $0 }
+        let candidates = [preferredProtocol, persistedActiveProtocol].compactMap { $0 } + fallbacks
         guard let mode = candidates.first(where: { mode in
             guard let content = fetchPairingFile(for: mode) else { return false }
             return (try? parse(content: content, preferred: mode)) != nil
