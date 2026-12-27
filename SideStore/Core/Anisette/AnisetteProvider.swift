@@ -57,22 +57,28 @@ enum AnisetteProvider {
 
     private static func fetchRemote(from server: URL, handler: AnisetteServerHandler?) async throws -> ALTAnisetteData {
         let provider = SideSign.AnisetteDataManager.shared
-        let source = server.absoluteString
-
-        // An adi.pb provisioned against one server's device identity is not valid for another.
+        let storedBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
         let blobSource = UserDefaults.standard.anisetteAdiBlobSource
-        let existingBlob = blobSource == nil || blobSource == source
-            ? AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
-            : nil
-        let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+        // Provisioned as the Mac the server reports. Kept until the next sign-in, so that updating
+        // the app does not change the device of an account that is already signed in.
+        let usesServerIdentity = storedBlob != nil && (blobSource == nil || blobSource == server.absoluteString)
 
-        // Apple validates that X-Mme-Client-Info matches the device the server provisions as,
-        // so the server-reported identity takes precedence over the local defaults/overrides.
+        // Apple validates that X-Mme-Client-Info matches the device adi.pb was provisioned as,
+        // so this identity takes precedence over the local defaults/overrides.
         var headers = await AnisetteConfigManager.shared.makeRequestHeaders()
         if let serverInfo = try await AnisetteServersManager.shared.clientInfo(for: server) {
-            headers.clientInfo = serverInfo.clientInfo
-            headers.userAgent = serverInfo.userAgent
+            let identity = usesServerIdentity ? serverInfo : serverInfo.updatedMac
+            headers.clientInfo = identity.clientInfo
+            headers.userAgent = identity.userAgent
         }
+        if !usesServerIdentity, headers.serialNumber == nil {
+            headers.serialNumber = AnisetteServerClientInfo.serialNumber
+        }
+
+        // An adi.pb provisioned against one server or device identity is not valid for another.
+        let source = AnisetteConfigManager.blobSource(server: server, clientInfo: headers.clientInfo)
+        let existingBlob = usesServerIdentity || blobSource == source ? storedBlob : nil
+        let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
 
         let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteDataWithFailover(
             servers: [server],

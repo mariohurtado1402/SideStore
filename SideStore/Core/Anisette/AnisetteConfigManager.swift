@@ -80,6 +80,20 @@ public actor AnisetteConfigManager {
         AnisetteDataManager.shared.clearCache()
     }
 
+    /// Names the server and the Mac an adi.pb was provisioned as. Older versions stored only the server.
+    public static func blobSource(server: URL, clientInfo: String?) -> String {
+        "\(server.absoluteString)#\(clientInfo ?? "")"
+    }
+
+    /// Drops a remote identity provisioned by an older version, as the Mac the server reports.
+    /// Only call this when signing in: it makes Apple see a new device.
+    public nonisolated func resetIdentityIfOutdated() {
+        guard !UserDefaults.standard.useOnDeviceAnisette, anisetteAdiBlob != nil,
+              UserDefaults.standard.anisetteAdiBlobSource?.contains("#") != true else { return }
+        debugLog("[AnisetteConfigManager] Replacing the anisette identity of an older version.")
+        resetIdentity()
+    }
+
     private nonisolated var configFileURL: URL {
         let libraryDirectory = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
         return libraryDirectory.appendingPathComponent("anisette-config.json")

@@ -28,6 +28,19 @@ public struct AnisetteServerItem: Codable, Identifiable, Hashable {
 public struct AnisetteServerClientInfo: Sendable, Hashable {
     public let clientInfo: String
     public let userAgent: String
+
+    /// The servers still report macOS 10.12.6. These are the values iloader 2.4.8 uses with the same
+    /// kind of server, for provisioning and for sign-in. Needs proper testing on device.
+    public static let recentMac = AnisetteServerClientInfo(
+        clientInfo: "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+        userAgent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+    )
+    public static let serialNumber = "C02000000000"
+
+    /// A recent Mac if the server provisions as a Mac, otherwise the identity it reports.
+    public var updatedMac: AnisetteServerClientInfo {
+        clientInfo.contains("<Mac OS X;") || clientInfo.contains("<macOS;") ? Self.recentMac : self
+    }
 }
 
 public actor AnisetteServersManager {

@@ -150,6 +150,8 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     /// Signs in, provisioning a new anisette identity when Apple refuses the current one.
     /// Based on SideStore/SideStore#1842. Needs proper testing on device.
     private func signInReplacingRefusedIdentity(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+        AnisetteConfigManager.shared.resetIdentityIfOutdated()
+
         var resets = 0
         while true {
             do {

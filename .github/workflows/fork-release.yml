@@ -2,7 +2,7 @@ name: Fork SideStore Release
 
 on:
   push:
-    branches: [fix/anisette-server-client-info, fix/anisette-identity-retry]
+    branches: [fix/anisette-server-client-info, fix/anisette-identity-retry, claude/project-thread-kbkogy]
   workflow_dispatch:
 
 concurrency:
@@ -23,6 +23,9 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 1
+
+      - name: Patch SideSign
+        run: git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/patches/sidesign-20970.patch"
 
       - run: brew install ldid xcbeautify
 
@@ -49,7 +52,14 @@ jobs:
           name: build-logs-${{ env.MARKETING_VERSION }}
           path: build/logs
 
+      # Test branches only leave the IPA here, without publishing a release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-${{ env.MARKETING_VERSION }}
+          path: SideStore.ipa
+
       - name: Publish Release
+        if: ${{ !startsWith(github.ref_name, 'claude/') }}
         run: |
           TAG="anisette-fix-${{ github.run_number }}"
           gh release create "$TAG" SideStore.ipa \
